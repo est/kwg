@@ -68,6 +68,16 @@
 #ifndef OBF_CSUM_PAD_MUL
 #define OBF_CSUM_PAD_MUL -1
 #endif
+/*
+ * 1 = also obfuscate transport-data packets (type 4).  Setting 0 leaves data
+ * untouched and only rewrites the handshake (init/response/cookie), which is
+ * what "hide the WireGuard handshake from DPI" actually needs.  It also keeps
+ * the per-packet cost off the hot path (measured: obfuscating every data packet
+ * on a MIPS router caused ~44% TCP retransmits and an 8x throughput drop).
+ */
+#ifndef OBF_DATA
+#define OBF_DATA 1
+#endif
 
 #define ETH_HLEN_  14
 #define ETH_P_IP_  0x0800
@@ -284,6 +294,8 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 	type = oldhdr[0];
 	if (type < 1 || type > 4)
 		return TC_ACT_OK;
+	if (!OBF_DATA && type == 4)
+		return TC_ACT_OK;
 	if (derive_ks(skb, p.payload_off + 4, &ks) < 0)
 		return TC_ACT_OK;
 
@@ -406,6 +418,9 @@ static __always_inline int deobfuscate(struct __sk_buff *skb)
 		return TC_ACT_OK;
 
 	if (bpf_skb_load_bytes(skb, p.payload_off, hdr, 4) < 0)
+		return TC_ACT_OK;
+	/* never touch an already-canonical packet (e.g. data when OBF_DATA=0) */
+	if (!hdr[1] && !hdr[2] && !hdr[3])
 		return TC_ACT_OK;
 	if (derive_ks(skb, p.payload_off + 4, &ks) < 0)
 		return TC_ACT_OK;
