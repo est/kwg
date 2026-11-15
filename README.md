@@ -201,6 +201,9 @@ sudo scripts/multilink.sh -c /etc/multilink.conf agg bond   # 单连接逐包提
 4. **没有观察到"单 UDP 限速 1M"**：IPv6 路径上，单条隧道单流 ~20 Mbit/s，单条隧道
    4 并发流 ~75 Mbit/s，4 条隧道 ECMP 4 并发流 ~78 Mbit/s —— 瓶颈是链路本身
    （~75-80 Mbit），不是每流 QoS。换言之，多隧道聚合在该路径上没有收益。
+   ⚠️ 若要复测：**`iperf3 -u` 默认只发 1 Mbit/s**（`-b` 默认 1M），别把 iperf3 的默认值
+   当成运营商限速；务必显式 `-b 0`。拥堵 vs 阻断的判别方法与资料结论见
+   `docs/dpi-findings.md`（含"白名单 QoS 只放行 443 的 TLS/53 的 DNS"等公开记录的运营商策略）。
 5. 该路径 **IPv4 到 VPS 的 TCP 被阻**（connect 直接 `EPERM`/超时），**IPv6 正常**；
    OpenWrt 的全局 IPv6 需要 `net.ipv6.conf.<lan>.accept_ra=2`（默认关，重启会丢）。
 6. IPv6 路径 MTU 偏小，wg MTU 用 **1280** 才不出现"小包通、大包黑洞"。
