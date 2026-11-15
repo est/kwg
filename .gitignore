@@ -1,0 +1,10 @@
+# build artifacts
+ebpf/build/
+*.o
+
+# scratch / experiments
+.tmp/
+
+# python cache
+__pycache__/
+*.pyc

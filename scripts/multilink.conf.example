@@ -1,0 +1,32 @@
+# multilink.conf.example - copy to /etc/multilink.conf on BOTH ends.
+# Keys must match between the two peers: WGPORT, N, OBF_KEY0, OBF_MARK,
+# INNER, SVC_SRV/SVC_CLI (client and server use the same file, differing only
+# in ROLE, PRIVKEY_FILE and PEER_*).
+
+# ---- identity -------------------------------------------------------------
+ROLE=client                     # server | client
+PRIVKEY_FILE=/etc/wireguard/multilink.key
+PEER_PUBKEY=REPLACE_ME_peer_public_key=
+
+# ---- tunnels --------------------------------------------------------------
+N=4                             # number of parallel tunnels / outer UDP flows
+WGPORT=51820                    # tunnel i uses UDP port WGPORT+i
+WG_MTU=1400
+WAN_IF=eth0                     # interface carrying the outer UDP (attached bpf)
+INNER=10.20                     # tunnel i inner IPs: 10.20.<i>.1 (srv) / .2 (cli)
+SVC_SRV=10.20.255.1             # service IPs reachable over any tunnel
+SVC_CLI=10.20.255.2
+KEEPALIVE=15                    # client only
+
+# client only: server public IPv6 address (no port, no brackets)
+PEER_HOST=2001:db8::1
+
+# ---- obfuscation (must match on both ends) --------------------------------
+OBF_KEY0=0x37
+OBF_MARK=0x5a
+WGOBFS=/usr/local/sbin/wgobfs   # path of the wgobfs script on this host
+
+# ---- aggregation ----------------------------------------------------------
+MODE=ecmp                       # off | ecmp | bond
+OVERLAY_MTU=1160                # only used by MODE=bond
+BONDLINK=10.30.0.0/30           # only used by MODE=bond

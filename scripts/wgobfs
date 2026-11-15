@@ -1,0 +1,99 @@
+#!/bin/sh
+# wgobfs - transparent WireGuard obfuscation with tc-bpf
+#
+# Attaches the wg_obfs tc-bpf program to a network interface so that WireGuard
+# handshake and data packets lose their canonical 01/02/03/04 00 00 00 header on
+# the wire.  Both ends of a tunnel must run it with the *same* KEY0/MARK/ports.
+#
+#   wgobfs build                 compile the object with the current settings
+#   wgobfs up    IFACE [IFACE..] attach (clsact egress+ingress)
+#   wgobfs down  IFACE [IFACE..] detach
+#   wgobfs show  IFACE [IFACE..] show loaded filters
+#
+# Configuration (environment variables):
+#   WG_OBFS_SRC      bpf C source        (default /usr/share/wgobfs/wg_obfs.bpf.c)
+#   WG_OBFS_OBJ      object to load      (default /etc/wgobfs/wg_obfs.o)
+#   WG_OBFS_PORT     first WireGuard UDP port        (default 51820)
+#   WG_OBFS_PORT_HI  last  WireGuard UDP port        (default = WG_OBFS_PORT)
+#   WG_OBFS_KEY0     type mask byte                  (default 0x37)
+#   WG_OBFS_MARK     marker byte                     (default 0x5a)
+#   WG_OBFS_PAD      0/1 pad handshakes              (default 1)
+#   WG_OBFS_PADMAX   max pad bytes, power of two     (default 32)
+#   TC               tc binary                       (default tc)
+#
+# Works on Ubuntu 22.04+/24.04 (clang) and on OpenWrt 23.05/24.10 with the
+# `tc-bpf` + `kmod-sched-bpf` + `kmod-sched-core` packages (see docs/openwrt.md).
+
+set -eu
+
+SRC=${WG_OBFS_SRC:-/usr/share/wgobfs/wg_obfs.bpf.c}
+OBJ=${WG_OBFS_OBJ:-/etc/wgobfs/wg_obfs.o}
+PORT=${WG_OBFS_PORT:-51820}
+PORT_HI=${WG_OBFS_PORT_HI:-$PORT}
+KEY0=${WG_OBFS_KEY0:-0x37}
+MARK=${WG_OBFS_MARK:-0x5a}
+PAD=${WG_OBFS_PAD:-1}
+PADMAX=${WG_OBFS_PADMAX:-32}
+TC=${TC:-tc}
+
+log() { printf '%s\n' "wgobfs: $*" >&2; }
+die() { printf '%s\n' "wgobfs: $*" >&2; exit 1; }
+
+usage() { sed -n '2,30p' "$0"; }
+
+cmd_build() {
+	command -v clang >/dev/null 2>&1 || die "clang not found"
+	[ -f "$SRC" ] || die "source $SRC not found"
+	incl=""
+	[ -n "$(cc -dumpmachine 2>/dev/null || true)" ] && \
+		incl="-I/usr/include/$(cc -dumpmachine)"
+	mkdir -p "$(dirname "$OBJ")"
+	# shellcheck disable=SC2086
+	clang -O2 -g -target bpf -Wall -Wno-unused-value $incl \
+		-DWG_PORT=$PORT -DOBF_PORT_HI=$PORT_HI \
+		-DOBF_KEY0=$KEY0 -DOBF_MARK=$MARK \
+		-DOBF_PAD=$PAD -DOBF_PADMAX=$PADMAX \
+		-c "$SRC" -o "$OBJ"
+	log "built $OBJ (ports $PORT..$PORT_HI key0=$KEY0 mark=$MARK pad=$PAD)"
+}
+
+cmd_up() {
+	[ $# -gt 0 ] || die "up: need at least one interface"
+	[ -f "$OBJ" ] || die "$OBJ not found - run 'wgobfs build' or copy the .o"
+	for iface in "$@"; do
+		$TC qdisc add dev "$iface" clsact 2>/dev/null || true
+		$TC filter del dev "$iface" egress  2>/dev/null || true
+		$TC filter del dev "$iface" ingress 2>/dev/null || true
+		$TC filter add dev "$iface" egress  bpf da obj "$OBJ" sec tc/egress
+		$TC filter add dev "$iface" ingress bpf da obj "$OBJ" sec tc/ingress
+		log "attached to $iface"
+	done
+}
+
+cmd_down() {
+	[ $# -gt 0 ] || die "down: need at least one interface"
+	for iface in "$@"; do
+		$TC filter del dev "$iface" egress  2>/dev/null || true
+		$TC filter del dev "$iface" ingress 2>/dev/null || true
+		log "detached from $iface"
+	done
+}
+
+cmd_show() {
+	for iface in "$@"; do
+		echo "--- $iface"
+		$TC filter show dev "$iface" egress  2>/dev/null || true
+		$TC filter show dev "$iface" ingress 2>/dev/null || true
+	done
+}
+
+[ $# -ge 1 ] || { usage; exit 1; }
+sub=$1; shift
+case $sub in
+	build) cmd_build ;;
+	up)    cmd_up    "$@" ;;
+	down)  cmd_down  "$@" ;;
+	show)  cmd_show  "$@" ;;
+	-h|--help|help) usage ;;
+	*) die "unknown command: $sub" ;;
+esac
