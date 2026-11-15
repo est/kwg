@@ -68,6 +68,10 @@ md5sum /root/wg_obfs.o    # 与服务端 md5 比对
   `ip route replace <peer-inner>/32 dev wgX`。
 - 多隧道聚合要保证**源地址在每条隧道的 allowed-ips 里**，否则对端按 allowed-ips 丢弃 →
   表现为连接卡死。用 `-B <服务源IP>` 或给路由加 `src`。
+  **特别地：ECMP 路由必须显式写 `src`**，否则本机发起的 UDP 回复（通配绑定的 socket）
+  会按 ECMP 选到的出口填源地址（如 `10.99.3.1`），对端 allowed-ips 里没有它 → UDP 服务
+  表现为"客户端收到错源地址而丢弃、握手失败"，而 TCP 恰好能通，很容易误判。命令形如：
+  `ip route replace <peer-svc>/32 src <my-svc> nexthop dev wg0 weight 1 …`
 - 两端 `net.ipv4.conf.*.rp_filter=0`（回程可能走另一条隧道）。
 
 ## 5. 服务端防火墙（很多坑都在这）
@@ -79,16 +83,23 @@ md5sum /root/wg_obfs.o    # 与服务端 md5 比对
 
 ## 6. IPv6 持久化（OpenWrt 默认拿不到全局 IPv6）
 
-`accept_ra` 默认关闭，路由器只能拿到 ULA。要么在 `/etc/sysctl.conf` 里持久化：
+`accept_ra` 默认关闭，路由器只能拿到 ULA。**实测有效**的持久化方式
+（`/etc/init.d/sysctl` per START=11 会在开机时 `sysctl -p /etc/sysctl.conf`）：
 
 ```
 net.ipv6.conf.br-lan.accept_ra=2
 net.ipv6.conf.br-lan.accept_ra_defrtr=1
+net.ipv6.conf.default.accept_ra=2
 ```
 
-要么在 `/etc/config/network` 里给 lan 设备加 `option ip6assign`/用 `wan6`（DHCPv6-PD，
-但注意本环境 `wan` 被桥进 `br-lan`，`wan6` 无法工作，需要先拆桥）。改配置前先备份，
-并用 `uci` 改，别手改文件。
+- `br-lan` 两行给已存在的接口；`default.accept_ra=2` 是**防开机时序**：sysctl 可能早于
+  br-lan 创建，届时接口名不存在会报错，`default` 让之后创建的接口继承该值。
+- 实测 `sysctl -p` 后三行都生效，默认路由 `default via fe80::1 dev br-lan proto ra` 出现。
+- 完整验证需要重启，但重启会**断开当前 ssh/tmux 会话**（本机在不允许自己 ssh 的前提下会
+  失去访问权），所以只在你能重新登录时再重启验证；不重启也能用 `sysctl -p` 证明文件有效。
+- 备选：上游下发 DHCPv6-PD 时用 `wan6`（proto dhcpv6）；但本环境 `wan` 被桥进 `br-lan`，
+  `wan6` 走不通，需要先拆桥。
+- 改前 `cp -a /etc/sysctl.conf /etc/sysctl.conf.bak`，回滚即还原该文件。
 
 ## 7. 观测工具（BusyBox 限制下）
 

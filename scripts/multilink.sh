@@ -153,8 +153,11 @@ agg_bond() {
 
 agg_ecmp() {
 	# equal-cost multipath: one tunnel per *flow*
+	# NOTE: `src` is required or locally generated UDP replies (wildcard-bound
+	# sockets) leave with the wrong source address and get dropped by the peer's
+	# allowed-ips.  TCP happens to work without it; UDP does not.
 	# shellcheck disable=SC2046
-	$IP route replace "$(svc_host)/32" $(nexthops)
+	$IP route replace "$(svc_host)/32" src "$(svc_mine)" $(nexthops)
 	[ -n "${MULTIPATH_HASH:-}" ] && sysctl -qw net.ipv4.fib_multipath_hash_policy=1 || true
 	log "ECMP over $N tunnels (per-flow)"
 }
