@@ -233,8 +233,9 @@ sudo scripts/multilink.sh -c /etc/multilink.conf agg bond   # 单连接逐包提
    ping **0% 丢包**；单流 **15.9~18.7 Mbit/s**（明文基线 ~20），4 并发 **52.2 Mbit/s**
    （明文 ~75-78）。线上包长度确实是混淆后的（init 154B=148+6、resp 108B=92+16），
    `Udp6InCsumErrors` 无新增。
-   ⚠️ 代价：**多流聚合吞吐约降 30%**（MIPS 路由器上每包 tc-bpf + `bpf_skb_change_tail`
-   的 CPU 开销），后续值得优化（例如只在握手包上做 padding）。
+   ⚠️ 代价：**多流聚合吞吐约降 30%**（MIPS 路由器上**每个数据包**都要过 tc-bpf、改头、
+   写校验和/长度，`change_tail` 本来只作用于握手包），后续值得优化（减少每包写入、
+   或改成 `bpf_l4_csum_replace` 一次完成）。
 
 ## 8. License
 
