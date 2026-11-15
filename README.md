@@ -83,6 +83,9 @@ lab/multilink.sh            多隧道 netns 实验台（ecmp/bond 对比）
 lab/pcap-udp-head.py        抓包看 UDP 载荷前几字节，验证混淆
 docs/openwrt.md             OpenWrt 端依赖与交叉编译
 docs/design.md              设计细节 / 取舍 / 验证方法
+docs/dpi-findings.md        DPI/QoS 研究：拥堵 vs 过滤、运营商策略、伪装方案、实验清单
+docs/real-deployment-notes.md 真机部署踩坑清单（依赖/传输/挂载点/MTU/防火墙/校验和/状态准入）
+docs/handoff.md             **交接文档**：现状、已证实事实、未解问题、TODO、坑
 ```
 
 ---
