@@ -226,6 +226,15 @@ sudo scripts/multilink.sh -c /etc/multilink.conf agg bond   # 单连接逐包提
    同一五元组**（运营商边缘设备，约 30s 状态寿命；建立状态的流 100% 通，60~1400B、
    任意载荷都通）。所以 `persistent-keepalive` 必须小于状态寿命（15s 安全）。详见
    `docs/real-deployment-notes.md`。
+   并且实测：**该边缘设备会校验 UDP 校验和**（正确→50/50；错 1 bit→0/50 静默丢；
+   `0x0000`→过边缘但被路由器内核按 `Udp6InCsumErrors` 丢弃），也会丢弃
+   IPv6 `payload_len` 与实际长度不符的包。所以"线上校验和必须对"是硬约束。
+9. ✅ **修复后真机复验（两端都开混淆）**：4 条隧道全部握手成功（含强制 rekey）、
+   ping **0% 丢包**；单流 **15.9~18.7 Mbit/s**（明文基线 ~20），4 并发 **52.2 Mbit/s**
+   （明文 ~75-78）。线上包长度确实是混淆后的（init 154B=148+6、resp 108B=92+16），
+   `Udp6InCsumErrors` 无新增。
+   ⚠️ 代价：**多流聚合吞吐约降 30%**（MIPS 路由器上每包 tc-bpf + `bpf_skb_change_tail`
+   的 CPU 开销），后续值得优化（例如只在握手包上做 padding）。
 
 ## 8. License
 
