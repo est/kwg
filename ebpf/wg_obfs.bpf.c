@@ -319,10 +319,22 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 		/* add the junk words to the UDP checksum */
 		if (!p.no_csum) {
 			__u16 c = p.udp_check;
+			__u16 olen = p.udp_len, nlen = (__u16)(p.udp_len + plen);
 
 			for (k = 0; k < n; k++)
 				c = csum16_add(c, ((__u16)junk[k * 2] << 8) |
 						  junk[k * 2 + 1]);
+			/*
+			 * The UDP length takes part in the checksum TWICE: as the UDP
+			 * header "len" field and in the (IPv4/IPv6) pseudo header.  Both
+			 * change when we append padding - forgetting this leaves every
+			 * padded packet with a checksum that is wrong by 2*pad, which any
+			 * hop that validates UDP checksums will drop.
+			 */
+			c = csum16_sub(c, olen);
+			c = csum16_add(c, nlen);
+			c = csum16_sub(c, olen);
+			c = csum16_add(c, nlen);
 			p.udp_check = c;
 			store_be16(skb, p.udp_off + 6, c);
 		}
@@ -404,12 +416,19 @@ static __always_inline int deobfuscate(struct __sk_buff *skb)
 		if (bpf_skb_load_bytes(skb, k, junk, plen) < 0)
 			return TC_ACT_OK;
 
-		/* remove the junk words from the UDP checksum */
+		/* remove the junk words + the two UDP-length fields from the checksum */
 		if (!p.no_csum) {
+			__u16 nlen = p.udp_len, olen = (__u16)(p.udp_len - plen);
+
 			c = p.udp_check;
 			for (k = 0; k < n; k++)
 				c = csum16_sub(c, ((__u16)junk[k * 2] << 8) |
 						  junk[k * 2 + 1]);
+			/* the UDP length appears twice (UDP header + pseudo header) */
+			c = csum16_sub(c, nlen);
+			c = csum16_add(c, olen);
+			c = csum16_sub(c, nlen);
+			c = csum16_add(c, olen);
 			p.udp_check = c;
 		}
 

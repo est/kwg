@@ -207,6 +207,14 @@ sudo scripts/multilink.sh -c /etc/multilink.conf agg bond   # 单连接逐包提
 5. 该路径 **IPv4 到 VPS 的 TCP 被阻**（connect 直接 `EPERM`/超时），**IPv6 正常**；
    OpenWrt 的全局 IPv6 需要 `net.ipv6.conf.<lan>.accept_ra=2`（默认关，重启会丢）。
 6. IPv6 路径 MTU 偏小，wg MTU 用 **1280** 才不出现"小包通、大包黑洞"。
+7. 🐞 **已修复的关键 bug：padding 会把 UDP 校验和算错 `2×pad`**。UDP 长度在 UDP 校验和里
+   出现**两次**（UDP 头 `len` 字段 + IPv4/IPv6 伪头部的长度字段），追加 padding 时这两个
+   字段都变了，而原实现只补了"垃圾字节"的字、漏了这两处长度变化 → 每个被 padding 的包
+   校验和都错 `2*pad`。**虚拟环境（veth/virtio 带 checksum offload、接收端标记
+   CHECKSUM_UNNECESSARY 不校验）完全看不出来，一旦到了会校验 UDP 校验和的真实链路，
+   包就被中间盒丢掉**——症状正是"握手能出去、回应收不到"。已修，并加了
+   `lab/test_transform.py`：对 12..1500 的**每个长度**断言"增量校验和 == 全量重算"。
+   **教训：这类"自己算错却以为是 DPI"的坑要先自查数学，再怀疑网络。**
 
 ## 8. License
 
