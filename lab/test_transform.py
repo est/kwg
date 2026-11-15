@@ -2,14 +2,29 @@
 """Property test for the wg_obfs transform - a userspace mirror of
 ebpf/wg_obfs.bpf.c.
 
-Why: the real-world symptom was "obfuscated replies never arrive".  One way that
-can happen without any network filtering is a *length-dependent* bug in the
-incremental checksum math (the init is 148+pad, the reply is 92+pad - different
-lengths go down different code paths).  So we check, for EVERY UDP payload
-length, that the incremental updates reproduce a full checksum recomputation,
-and that the transform round-trips.
+Two different worlds, and confusing them is how this project lost a day:
 
-Run: python3 lab/test_transform.py
+* INGRESS (deobfuscate) sees a *finished* UDP checksum: the sender's stack
+  already completed it.  There the full incremental algebra applies - the
+  swapped header words, the removed junk words, and the UDP length, which
+  appears TWICE (UDP header `len` + IPv4/IPv6 pseudo header).  That is what
+  this test asserts.
+* EGRESS (obfuscate) is CHECKSUM_PARTIAL: WireGuard sends via udp_set_csum(),
+  so at the tc egress hook the field holds only a partial and the kernel
+  completes it after the hook (validate_xmit_skb).  Complete-checksum algebra
+  is simply wrong there.  The right adjustment was calibrated empirically, not
+  derived - the measured wire error vs. the adjustment is:
+
+      adjust field by   measured error
+      -------------    --------------
+         0             +1 * pad
+        +1 * pad        +2 * pad
+        -1 * pad         0          <- correct
+        +2 * pad        +3 * pad
+
+  i.e. error = (mul + 1) * pad, so egress does `csum16_sub(field, pad)` and
+  must NOT fold the header swap or the junk (the completer sums those).
+  Run: python3 lab/test_transform.py
 """
 import random
 import struct
@@ -79,18 +94,12 @@ def obfuscate(payload, pad):
         ((pad >> 8) & 0xFF) ^ ((ks >> 16) & 0xFF),
         MARK ^ ((ks >> 24) & 0xFF),
     ])
-    # header swap: subtract old words, add new words (as the C helper does)
-    upd = [("-", w) for w in words(hdr)] + [("+", w) for w in words(nh)]
+    # Egress checksum field is a CHECKSUM_PARTIAL that the kernel completes, so
+    # there is no complete-checksum delta to model (see module docstring).
     out = nh + payload[4:]
     if pad:
-        junk = bytes(random.getrandbits(8) for _ in range(pad))
-        out += junk
-        upd += [("+", w) for w in words(junk)]
-        # the UDP length participates TWICE in the checksum: once as the UDP
-        # header "len" field and once in the pseudo-header.  Both change.
-        old_len, new_len = 8 + len(payload), 8 + len(payload) + pad
-        upd += [("-", old_len), ("+", new_len), ("-", old_len), ("+", new_len)]
-    return out, upd
+        out += bytes(random.getrandbits(8) for _ in range(pad))
+    return out, []
 
 
 def deobfuscate(wire, pad_expected=None):
@@ -169,18 +178,16 @@ def main():
                     edge_0xffff += 1
 
                 wire, upd = obfuscate(payload, pad)
-                # incremental result (egress order: old- then new+)
-                inc = apply_updates(c0, upd, "-+")
-                # full recomputation over the obfuscated wire
-                full = full_udp_csum(pseudo_hdr(src, dst, udp_len + pad),
-                                     udp_dgram(wire, udp_len + pad))
-                if inc != full:
-                    bad.append(("egress", size, mtype, pad, hex(inc), hex(full)))
-
-                # ingress: from the wire checksum back to the original
+                # the EGRESS field is only a partial (CHECKSUM_PARTIAL); its
+                # adjustment is calibrated empirically, so it is not checked
+                # against complete-checksum algebra here.  What we do check:
+                # the transform round-trips, and the INGRESS algebra (which
+                # does run against a finished checksum) is exact.
                 back, upd2 = deobfuscate(wire)
                 if back != payload:
                     bad.append(("roundtrip", size, mtype, pad, "", ""))
+                full = full_udp_csum(pseudo_hdr(src, dst, udp_len + pad),
+                                     udp_dgram(wire, udp_len + pad))
                 inc2 = apply_updates(full, upd2, "+-")
                 if inc2 != c0:
                     bad.append(("ingress", size, mtype, pad, hex(inc2), hex(c0)))

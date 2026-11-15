@@ -58,6 +58,16 @@
 #ifndef OBF_PADMAX
 #define OBF_PADMAX 32           /* must be a power of two, > 0 */
 #endif
+/*
+ * How many times the pseudo-header length delta is folded into the egress
+ * checksum field.  The egress skb is CHECKSUM_PARTIAL (the field is only a
+ * partial sum that the kernel completes after our hook), so the right amount
+ * is not obvious and is calibrated empirically; see docs/design.md.
+ *   0 = leave the field untouched, 1 = +pad, -1 = -pad, 2 = +2*pad
+ */
+#ifndef OBF_CSUM_PAD_MUL
+#define OBF_CSUM_PAD_MUL -1
+#endif
 
 #define ETH_HLEN_  14
 #define ETH_P_IP_  0x0800
@@ -294,7 +304,7 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 	/* grow the tail first so the payload is final before checksums are fixed */
 	if (pad) {
 		__u8 junk[OBF_PADMAX];
-		__u32 plen = pad, i, k, n;
+		__u32 plen = pad, i;
 
 		/* clamps pin the verifier's length range to [2, OBF_PADMAX] */
 		if (plen < 2)
@@ -302,7 +312,6 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 		if (plen > OBF_PADMAX)
 			plen = OBF_PADMAX;
 		barrier_var(plen);
-		n = plen / 2;
 
 		/* fill junk with random bytes */
 		for (i = 0; i < OBF_PADMAX / 4; i++) {
@@ -316,25 +325,34 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 					junk, plen, 0) < 0)
 			return TC_ACT_OK;
 
-		/* add the junk words to the UDP checksum */
+		/*
+		 * EGRESS IS CHECKSUM_PARTIAL: WireGuard sends via udp_set_csum(),
+		 * which leaves the field holding only the complemented *pseudo
+		 * header* sum and has the kernel/NIC complete it (validate_xmit_skb)
+		 * AFTER this hook, by summing the datagram from the UDP header
+		 * onwards.  Therefore the swapped header bytes and the appended junk
+		 * must NOT be folded into the field - the completer sums them - and
+		 * the only thing that is ours to fix is the UDP length, which lives
+		 * in the pseudo header.  (Folding everything in, as a finished
+		 * checksum would need, is wrong by 2*pad and is silently tolerated
+		 * by veth/virtio but dropped by anything that validates.)
+		 */
 		if (!p.no_csum) {
 			__u16 c = p.udp_check;
-			__u16 olen = p.udp_len, nlen = (__u16)(p.udp_len + plen);
 
-			for (k = 0; k < n; k++)
-				c = csum16_add(c, ((__u16)junk[k * 2] << 8) |
-						  junk[k * 2 + 1]);
-			/*
-			 * The UDP length takes part in the checksum TWICE: as the UDP
-			 * header "len" field and in the (IPv4/IPv6) pseudo header.  Both
-			 * change when we append padding - forgetting this leaves every
-			 * padded packet with a checksum that is wrong by 2*pad, which any
-			 * hop that validates UDP checksums will drop.
-			 */
-			c = csum16_sub(c, olen);
-			c = csum16_add(c, nlen);
-			c = csum16_sub(c, olen);
-			c = csum16_add(c, nlen);
+#if OBF_CSUM_PAD_MUL == 1
+			c = csum16_add(c, plen);
+#elif OBF_CSUM_PAD_MUL == -1
+			c = csum16_sub(c, plen);
+#elif OBF_CSUM_PAD_MUL == 2
+			c = csum16_add(c, plen);
+			c = csum16_add(c, plen);
+#elif OBF_CSUM_PAD_MUL == -2
+			c = csum16_sub(c, plen);
+			c = csum16_sub(c, plen);
+#else
+			(void)plen;      /* 0: do not touch the field */
+#endif
 			p.udp_check = c;
 			store_be16(skb, p.udp_off + 6, c);
 		}
@@ -358,7 +376,11 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 		}
 	}
 
-	udp_csum_swap4(skb, &p, oldhdr, newhdr);
+	/*
+	 * Do NOT fold the header swap into the checksum field: see the
+	 * CHECKSUM_PARTIAL note above.  On ingress the field is a finished
+	 * checksum, so deobfuscate() does apply the full swap algebra.
+	 */
 	if (bpf_skb_store_bytes(skb, p.payload_off, newhdr, 4, 0) < 0)
 		return TC_ACT_OK;
 

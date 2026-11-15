@@ -207,14 +207,25 @@ sudo scripts/multilink.sh -c /etc/multilink.conf agg bond   # 单连接逐包提
 5. 该路径 **IPv4 到 VPS 的 TCP 被阻**（connect 直接 `EPERM`/超时），**IPv6 正常**；
    OpenWrt 的全局 IPv6 需要 `net.ipv6.conf.<lan>.accept_ra=2`（默认关，重启会丢）。
 6. IPv6 路径 MTU 偏小，wg MTU 用 **1280** 才不出现"小包通、大包黑洞"。
-7. 🐞 **已修复的关键 bug：padding 会把 UDP 校验和算错 `2×pad`**。UDP 长度在 UDP 校验和里
-   出现**两次**（UDP 头 `len` 字段 + IPv4/IPv6 伪头部的长度字段），追加 padding 时这两个
-   字段都变了，而原实现只补了"垃圾字节"的字、漏了这两处长度变化 → 每个被 padding 的包
-   校验和都错 `2*pad`。**虚拟环境（veth/virtio 带 checksum offload、接收端标记
-   CHECKSUM_UNNECESSARY 不校验）完全看不出来，一旦到了会校验 UDP 校验和的真实链路，
-   包就被中间盒丢掉**——症状正是"握手能出去、回应收不到"。已修，并加了
-   `lab/test_transform.py`：对 12..1500 的**每个长度**断言"增量校验和 == 全量重算"。
-   **教训：这类"自己算错却以为是 DPI"的坑要先自查数学，再怀疑网络。**
+7. 🐞 **已修复的关键 bug：改包后 UDP 校验和是错的，而虚拟环境完全看不出来**。
+   WireGuard 用 `udp_set_csum()` 发送 → **`CHECKSUM_PARTIAL`**：tc egress 钩子看到的校验和
+   字段只是"伪头部部分和"，内核在**钩子之后**（`validate_xmit_skb`）才把它补完。我们却按
+   "已完成的校验和"做增量运算 → **线上的校验和是错的**。
+   * 实验台（veth）和 VPS（virtio）都带 checksum offload，接收端被标
+     `CHECKSUM_UNNECESSARY` 直接跳过校验 → **一切正常**，bug 被完全掩盖；
+   * 真实链路上任何会校验 UDP 校验和的设备 → 静默丢包 → 症状正是"**握手出得去、回应收不到**"。
+   * 正确做法（**实测标定，不是推导**）：egress 只把字段按 **`-pad`** 调整，且**不要**把
+     交换后的头字节/垃圾字节折进去（完成器自己会加）；ingress 收到的是"完成的"校验和，
+     仍用完整增量代数（含 UDP 长度在 UDP 头 + 伪头部里各出现一次）。
+   * 标定数据（obfs + veth offload 关，比较线上字段与真值）：调整量 → 误差
+     `0 → +1·pad`、`+1·pad → +2·pad`、**`-1·pad → 0`**、`+2·pad → +3·pad`
+     （误差 = `(mul+1)·pad`）。修复后握手 4s 内成功、线上校验和逐包 `err=0000`。
+   * 附带教训：`/proc/net/snmp` 的 `Udp:` 行**只统计 IPv4**，IPv6 要看
+     `/proc/net/snmp6`（早期"`InDatagrams` 不增长"的观察用错了计数器）。
+8. **别急着怪 DPI**：这台路由器到公网的一条真实规则是——入向 UDP **只放行已有出向状态的
+   同一五元组**（运营商边缘设备，约 30s 状态寿命；建立状态的流 100% 通，60~1400B、
+   任意载荷都通）。所以 `persistent-keepalive` 必须小于状态寿命（15s 安全）。详见
+   `docs/real-deployment-notes.md`。
 
 ## 8. License
 
