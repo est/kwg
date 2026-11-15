@@ -254,6 +254,19 @@ sudo scripts/multilink.sh -c /etc/multilink.conf agg bond   # 单连接逐包提
    VPS 已经是 **BBR+fq**（下载方向的发送端，正确）；路由器 `tcp_rmem` 上限 905KB
    → 240ms 下约 30 Mbit，够用。路由器只有 `reno/cubic`（没有 BBR 模块，上传方向
    可 `opkg install kmod-tcp-bbr`）。
+12. 🚀 **缓冲区调大是实打实的收益**（路由器，重启会丢，需持久化到 `/etc/sysctl.conf`）：
+
+    ```sh
+    sysctl -w net.core.rmem_max=4194304
+    sysctl -w net.core.wmem_max=4194304
+    sysctl -w net.ipv4.tcp_rmem='4096 131072 4194304'
+    sysctl -w net.ipv4.tcp_wmem='4096 16384 4194304'
+    sysctl -w net.core.netdev_max_backlog=3000
+    ```
+    实测：**单流下载 1.4~3.3 → 7.69 Mbit/s**（`iperf3 -R -w 2M`；默认自动调优吃不满，
+    接收窗口确实是单流瓶颈），**上传 4 并发 71 → 100 Mbit/s**。
+    注：本机 opkg 源里**没有 `kmod-tcp-bbr`**，路由器保持 cubic（VPS 侧 BBR 才是下载关键）。
+    **MTU 仍保持 1280**（有人建议 1412，但本线路实测 >~1230 就大包黑洞，不能改）。
 
 ## 8. License
 
