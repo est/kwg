@@ -17,7 +17,7 @@ set -u
 
 N=${N:-4}
 LABDIR=${LABDIR:-/run/wgobfs-multilink}
-REPO=${REPO:-/Users/me/edev/kwg}
+REPO=${REPO:-$(cd "$(dirname "$0")/.." && pwd)}   # repo root (scripts live in lab/)
 OBJ=${OBJ:-$REPO/ebpf/build/wg_obfs.o}
 WGPORT=${WGPORT:-51820}          # wg0 port; tunnels use WGPORT..WGPORT+N-1
 

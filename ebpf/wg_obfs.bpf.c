@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * wg_obfs.bpf.c - transparent WireGuard message obfuscation with tc-bpf
+ * wg_obfs.bpf.c - transparent WireGuard header rewriting with tc-bpf
  *
- * Goal: make WireGuard's fixed wire header (01/02/03/04 00 00 00) invisible to
- * naive DPI, without touching the WireGuard code at all.  We do it by rewriting
- * the first 4 bytes of the UDP payload as the packet traverses the NIC:
+ * Goal: replace WireGuard's fixed wire header (01/02/03/04 00 00 00) with a
+ * per-packet value, without touching the WireGuard code at all.  We do it by
+ * rewriting the first 4 bytes of the UDP payload as the packet crosses the NIC:
  *
  *   egress  (packet leaving the WG endpoint)  : canonical header -> obfuscated
  *   ingress (packet arriving at  the WG endpoint): obfuscated       -> canonical
@@ -13,8 +13,8 @@
  * its UDP socket, WireGuard's MAC1/MAC2 (which cover the header) still validate
  * and the kernel module is 100% unmodified.
  *
- * Wire format of the obfuscated 4-byte header (occupies the same slot as the
- * original type field):
+ * Wire format of the rewritten 4-byte header (same slot as the original type
+ * field):
  *
  *   byte0 = type ^ OBF_KEY0          (type is 1=init 2=resp 3=cookie 4=data)
  *   byte1 = pad & 0xff               (handshake junk padding, even, in bytes)
@@ -22,8 +22,8 @@
  *   byte3 = OBF_MARK                 (marker so the receiver can recognise us)
  *
  * Optionally OBF_PAD junk bytes are appended to the *tail* of handshake
- * payloads and stripped by the peer, which breaks the fixed-length fingerprint
- * (148 / 92 / 64 bytes).  Trailing padding avoids any packet memmove, it is a
+ * payloads and stripped by the peer, which breaks the fixed 148 / 92 / 64 byte
+ * handshake lengths.  Trailing padding avoids any packet memmove, it is a
  * pure tail grow in egress and a tail shrink in ingress.
  *
  * Everything is compile-time configurable (see the Makefile) so the resulting
@@ -44,7 +44,7 @@
 #define WG_PORT 51820           /* local WireGuard listening port */
 #endif
 #ifndef OBF_PORT_HI
-#define OBF_PORT_HI WG_PORT     /* obfuscate UDP ports in [WG_PORT, OBF_PORT_HI] */
+#define OBF_PORT_HI WG_PORT     /* rewrite UDP ports in [WG_PORT, OBF_PORT_HI] */
 #endif
 #ifndef OBF_KEY0
 #define OBF_KEY0 0x37           /* 8-bit mask applied to the type byte */
@@ -69,11 +69,10 @@
 #define OBF_CSUM_PAD_MUL -1
 #endif
 /*
- * 1 = also obfuscate transport-data packets (type 4).  Setting 0 leaves data
- * untouched and only rewrites the handshake (init/response/cookie), which is
- * what "hide the WireGuard handshake from DPI" actually needs.  It also keeps
- * the per-packet cost off the hot path (measured: obfuscating every data packet
- * on a MIPS router caused ~44% TCP retransmits and an 8x throughput drop).
+ * 1 = also rewrite transport-data packets (type 4).  Setting 0 leaves data
+ * untouched and only rewrites the handshake (init/response/cookie).  It also
+ * keeps the per-packet cost off the hot path: in one field test, rewriting every
+ * data packet caused ~44% TCP retransmits and an 8x throughput drop.
  */
 #ifndef OBF_DATA
 #define OBF_DATA 1
@@ -268,7 +267,7 @@ static __always_inline int udp_csum_swap4(struct __sk_buff *skb, struct pkt *p,
 	return 0;
 }
 
-/* ---- egress: canonical -> obfuscated ----------------------------------- */
+/* ---- egress: canonical -> rewritten ------------------------------------ */
 static __always_inline int obfuscate(struct __sk_buff *skb)
 {
 	__u8 scratch[40];
@@ -399,7 +398,7 @@ static __always_inline int obfuscate(struct __sk_buff *skb)
 	return TC_ACT_OK;
 }
 
-/* ---- ingress: obfuscated -> canonical --------------------------------- */
+/* ---- ingress: rewritten -> canonical ---------------------------------- */
 static __always_inline int deobfuscate(struct __sk_buff *skb)
 {
 	__u8 scratch[40];

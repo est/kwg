@@ -75,9 +75,9 @@ byte3^ks[3]==MARK`。两条命中概率叠加约 1/16384（MARK 是 8 位、type
 
 ## 5. 多链路聚合
 
-按 UDP 五元组限速时，N 条隧道 = N 个配额。三种聚合：
+按 UDP 五元组限速时，N 条隧道 = N 个独立配额。三种聚合：
 
-* **ecmp**：`ip route replace <svc>/32 nexthop dev wg0 weight 1 ...`。主流的
+* **ecmp**：`ip route replace <svc>/32 nexthop dev wg0 weight 1 ...`。默认的
   `fib_multipath_hash_policy=1`（L4 哈希）下，**每条流**选一条隧道 → N 条并发连接
   ≈ N×限速。实现最简单、不引入乱序，推荐默认。
 * **bond**：wg 接口 `ARPHRD_NONE` 且没有 `ndo_set_mac_address`，**不能直接当
@@ -97,7 +97,7 @@ byte3^ks[3]==MARK`。两条命中概率叠加约 1/16384（MARK 是 8 位、type
 
 ```
  wsrv ──┐                        ┌── wcli
-        ├── wrtr（"运营商"） ────┤
+        ├── wrtr（模拟中间设备） ──┤
         │   nftables meter 按 UDP 五元组限 1 Mbit/s
 ```
 
@@ -115,7 +115,8 @@ byte3^ks[3]==MARK`。两条命中概率叠加约 1/16384（MARK 是 8 位、type
 * 抓包确认头 4 字节随机化、握手长度被 padding 拉长、校验和正确（否则内核直接
   丢包）；
 * 只开一端 → 100% 不通（证明改写真实发生）；
-* `ecmp` 4 隧道 4 并发流 2791 Kbit/s，`bond` 单流 4017 Kbit/s。
+* 实验台（带按流限速）中 `ecmp` 的 4 并发流与 `bond` 的单流都能突破单流上限；
+  在无逐流限速的链路上则没有收益（见 `docs/dpi-findings.md` §6）。
 
 未在本机验证（需在真实 6.8/6.6 上确认）：OpenWrt 的 `tc-bpf` 加载路径
 （依赖与命令已按 OpenWrt 24.10 源码核对，见 `docs/openwrt.md`）；Ubuntu 6.8 与

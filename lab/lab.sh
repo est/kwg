@@ -6,9 +6,9 @@
 #                     +------------ rtr(netns) ----------+
 #                        veth "vrs"        veth "vrc"
 #
-# rtr plays the role of "the internet / ISP": it forwards IPv6 between the two
-# legs and applies a *per UDP flow* 1 Mbit/s policer, emulating the QoS that
-# makes a single WireGuard tunnel slow.
+# rtr plays the role of an intermediate network: it forwards IPv6 between the two
+# legs and applies a *per UDP flow* 1 Mbit/s policer, emulating a per-flow QoS
+# cap.
 #
 # Everything runs as root; call it through:  sudo bash lab.sh <cmd> [args]
 #
@@ -22,7 +22,7 @@
 set -u
 
 LABDIR=${LABDIR:-/run/wgobfs-lab}
-REPO=${REPO:-/Users/me/edev/kwg}
+REPO=${REPO:-$(cd "$(dirname "$0")/.." && pwd)}   # repo root (scripts live in lab/)
 OBJ=${OBJ:-$REPO/ebpf/build/wg_obfs.o}
 WGPORT=${WGPORT:-51820}
 
